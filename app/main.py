@@ -18,6 +18,8 @@ from app.services.semantic_search import search_invoice_embeddings
 from app.services.rag_service import answer_invoice_question
 from app.services.embedding_storage import store_invoice_embedding
 from app.services.text_preprocessor import preprocess_text
+from app.models.conversation import AgentConversation
+from app.services.workflow_agent import run_agent
 
 app = FastAPI(
 title="AI Invoice Extractor",
@@ -462,3 +464,40 @@ def invoice_agent_endpoint(request: AgentQuestion):
         "question": request.question,
         "answer": answer
     }
+    
+class WorkflowAgentRequest(BaseModel):
+    session_id: str = Field(
+        min_length=1,
+        max_length=100
+    )
+
+    question: str = Field(
+        min_length=1,
+        max_length=5000
+    )
+    
+@app.post("/workflow-agent/chat")
+def workflow_agent_chat(
+    request: WorkflowAgentRequest,
+    db: Session = Depends(get_db)
+):
+    try:
+
+        answer = run_agent(
+            question=request.question,
+            session_id=request.session_id,
+            db=db
+        )
+
+        return {
+            "session_id": request.session_id,
+            "question": request.question,
+            "answer": answer
+        }
+
+    except Exception as e:
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Workflow agent failed: {str(e)}"
+        )
