@@ -466,6 +466,10 @@ def invoice_agent_endpoint(request: AgentQuestion):
     }
     
 class WorkflowAgentRequest(BaseModel):
+    owner_id: str = Field(
+        min_length=1,
+        max_length=100
+    )
     session_id: str = Field(
         min_length=1,
         max_length=100
@@ -486,6 +490,7 @@ def workflow_agent_chat(
         answer = run_agent(
             question=request.question,
             session_id=request.session_id,
+            owner_id=request.owner_id,
             db=db
         )
 
