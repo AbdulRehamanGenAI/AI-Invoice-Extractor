@@ -6,6 +6,7 @@ from google import genai
 from google.genai import types
 from sqlalchemy.orm import Session
 from app.services.long_term_memory import get_memories
+from app.services.memory_extractor import extract_and_save_memories
 from app.services.conversation_memory import (
     save_message,
     load_conversation
@@ -358,13 +359,35 @@ def run_agent(
                 "The agent did not generate a text response."
             )
 
-            # Save Gemini's final answer
+            # Save assistant response in STM
             save_message(
                 db=db,
                 session_id=session_id,
                 role="assistant",
                 message=final_answer
             )
+
+            # Extract and save useful information in LTM
+            try:
+
+                extracted_memories = extract_and_save_memories(
+                    question=question,
+                    answer=final_answer,
+                    owner_id=owner_id,
+                    db=db
+                )
+
+                print(
+                    "Extracted long-term memories:",
+                    extracted_memories
+                )
+
+            except Exception as e:
+
+                print(
+                    "Memory extraction failed:",
+                    str(e)
+                )
 
             return final_answer
 

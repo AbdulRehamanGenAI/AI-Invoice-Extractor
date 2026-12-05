@@ -1,3 +1,4 @@
+from app.services.oracle_finance_agent import ask_oracle_finance_agent
 from fastapi import FastAPI, Depends, HTTPException, APIRouter
 from sqlalchemy.orm import Session
 from app.schemas.invoice import InvoiceCreate, InvoiceResponse
@@ -20,7 +21,14 @@ from app.services.embedding_storage import store_invoice_embedding
 from app.services.text_preprocessor import preprocess_text
 from app.models.conversation import AgentConversation
 from app.services.workflow_agent import run_agent
-
+from app.services.oracle_invoice_service import (
+    get_all_invoices,
+    get_invoice_by_id,
+    get_invoices_by_status,
+    get_vendor_by_id,
+    get_invoice_payment,
+    get_vendor_outstanding_summary
+)
 app = FastAPI(
 title="AI Invoice Extractor",
 description="AI-powered invoice extraction and finance assistant",
@@ -505,4 +513,158 @@ def workflow_agent_chat(
         raise HTTPException(
             status_code=500,
             detail=f"Workflow agent failed: {str(e)}"
+        )
+        
+        
+@app.get("/oracle/invoices")
+def oracle_get_invoices():
+
+    try:
+
+        invoices = get_all_invoices()
+
+        return {
+            "total_records": len(invoices),
+            "invoices": invoices
+        }
+
+    except Exception as e:
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Oracle invoice retrieval failed: {str(e)}"
+        )
+        
+        
+@app.get("/oracle/invoices/{invoice_id}")
+def oracle_get_invoice(invoice_id: int):
+
+    try:
+
+        invoice = get_invoice_by_id(invoice_id)
+
+        if invoice is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Invoice not found"
+            )
+
+        return invoice
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Oracle invoice retrieval failed: {str(e)}"
+        )
+        
+        
+@app.get("/oracle/invoices/status/{status}")
+def oracle_get_invoices_by_status(status: str):
+
+    try:
+
+        invoices = get_invoices_by_status(status)
+
+        return {
+            "total_records": len(invoices),
+            "invoices": invoices
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Oracle invoice retrieval failed: {str(e)}"
+        )
+        
+        
+class OracleAgentRequest(BaseModel):
+    question: str
+    
+@app.post("/oracle/ask")
+def ask_oracle_finance(request: OracleAgentRequest):
+
+    try:
+        # Get the user's question
+        question = request.question
+
+        # Send question to LangChain AI Agent
+        response = ask_oracle_finance_agent(question)
+
+        # Return AI-generated response
+        return {
+            "question": question,
+            "answer": response
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Oracle AI Agent failed: {str(e)}"
+        )
+        
+        
+@app.get("/oracle/vendors/{vendor_id}")
+def oracle_get_vendor(vendor_id: int):
+    try:
+        vendor = get_vendor_by_id(vendor_id)
+        if vendor is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Vendor not found"
+            )
+        return vendor
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Oracle vendor retrieval failed: {str(e)}"
+        )
+        
+        
+@app.get("/oracle/invoices/{invoice_id}/payments")
+def oracle_get_invoice_payment(invoice_id: int):
+
+    try:
+        payments = get_invoice_payment(invoice_id)
+
+        return {
+            "invoice_id": invoice_id,
+            "total_payments": len(payments),
+            "payments": payments
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Oracle payment retrieval failed: {str(e)}"
+        )
+        
+
+@app.get("/oracle/vendors/{vendor_id}/outstanding")
+def oracle_get_vendor_outstanding(vendor_id: int):
+
+    try:
+        summary = get_vendor_outstanding_summary(vendor_id)
+
+        if summary is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Vendor not found"
+            )
+
+        return summary
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Outstanding summary retrieval failed: {str(e)}"
         )
