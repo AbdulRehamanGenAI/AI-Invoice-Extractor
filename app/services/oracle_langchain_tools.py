@@ -96,3 +96,21 @@ def get_vendor_outstanding(vendor_id: int) -> dict:
     response.raise_for_status()
 
     return response.json()
+
+@tool
+def get_vendor_invoices(vendor_id: int) -> dict:
+    """
+    Retrieve all invoices belonging to a vendor using vendor ID.
+    """
+
+    response = requests.get(
+        f"http://127.0.0.1:8000/oracle/vendors/{vendor_id}/invoices",
+        timeout=15
+    )
+
+    if response.status_code == 404:
+        return {"error": "No invoices found for this vendor"}
+
+    response.raise_for_status()
+
+    return response.json()

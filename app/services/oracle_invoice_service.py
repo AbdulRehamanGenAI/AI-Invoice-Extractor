@@ -275,3 +275,52 @@ def get_vendor_outstanding_summary(vendor_id: int):
 
         if connection:
             connection.close()
+            
+def fetch_vendor_invoices(vendor_id: int):
+
+    connection = get_oracle_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        query = """
+            SELECT
+                INVOICE_ID,
+                INVOICE_NUM,
+                VENDOR_ID,
+                INVOICE_AMOUNT,
+                INVOICE_STATUS,
+                INVOICE_DATE
+            FROM SYSTEM.AP_INVOICES_ALL
+            WHERE VENDOR_ID = :vendor_id
+            ORDER BY INVOICE_DATE DESC
+        """
+
+        cursor.execute(
+            query,
+            {"vendor_id": vendor_id}
+        )
+
+        rows = cursor.fetchall()
+
+        invoices = []
+
+        for row in rows:
+
+            invoices.append({
+                "invoice_id": row[0],
+                "invoice_num": row[1],
+                "vendor_id": row[2],
+                "invoice_amount": float(row[3]),
+                "invoice_status": row[4],
+                "invoice_date": (
+                    row[5].strftime("%Y-%m-%d")
+                    if row[5] else None
+                )
+            })
+
+        return invoices
+
+    finally:
+        cursor.close()
+        connection.close()

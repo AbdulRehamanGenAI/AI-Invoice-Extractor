@@ -1,6 +1,8 @@
 from app.services.oracle_finance_agent import ask_oracle_finance_agent
+from app.services.oracle_langchain_tools import get_vendor_invoices
 from fastapi import FastAPI, Depends, HTTPException, APIRouter
 from sqlalchemy.orm import Session
+import logging
 from app.schemas.invoice import InvoiceCreate, InvoiceResponse
 from app.db.session import Base, engine, get_db
 from app.models.vendor import Vendor
@@ -27,13 +29,25 @@ from app.services.oracle_invoice_service import (
     get_invoices_by_status,
     get_vendor_by_id,
     get_invoice_payment,
-    get_vendor_outstanding_summary
+    get_vendor_outstanding_summary,
+    fetch_vendor_invoices
+)
+from app.services.hitl_invoice_approval import (
+    start_invoice_approval,
+    submit_approval_decision,
+    get_approval_state
+)
+from app.services.oracle_parallel_finance_agent import (
+    get_vendor_finance_overview
 )
 app = FastAPI(
 title="AI Invoice Extractor",
 description="AI-powered invoice extraction and finance assistant",
 version="0.1.0"
 )
+logging.basicConfig(level=logging.INFO)
+
+logger = logging.getLogger(__name__)
 
 # Create database tables
 
@@ -582,27 +596,35 @@ def oracle_get_invoices_by_status(status: str):
         
 class OracleAgentRequest(BaseModel):
     question: str
+    thread_id: str
     
+from app.services.oracle_finance_agent import ask_oracle_finance_agent
 @app.post("/oracle/ask")
 def ask_oracle_finance(request: OracleAgentRequest):
 
     try:
-        # Get the user's question
-        question = request.question
 
-        # Send question to LangChain AI Agent
-        response = ask_oracle_finance_agent(question)
+        answer = ask_oracle_finance_agent(
+            question=request.question,
+            thread_id=request.thread_id
+        )
 
-        # Return AI-generated response
         return {
-            "question": question,
-            "answer": response
+            "status": "success",
+            "thread_id": request.thread_id,
+            "question": request.question,
+            "answer": answer
         }
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception(
+            "Oracle Finance Agent execution failed"
+        )
+
         raise HTTPException(
-            status_code=500,
-            detail=f"Oracle AI Agent failed: {str(e)}"
+            status_code=503,
+            detail="Unable to process your request right now. Please try again later."
         )
         
         
@@ -668,3 +690,121 @@ def oracle_get_vendor_outstanding(vendor_id: int):
             status_code=500,
             detail=f"Outstanding summary retrieval failed: {str(e)}"
         )
+        
+@app.get("/oracle/vendors/{vendor_id}/invoices")
+def get_vendor_invoices_api(vendor_id: int):
+
+    invoices = fetch_vendor_invoices(vendor_id)
+
+    if not invoices:
+        raise HTTPException(
+            status_code=404,
+            detail="No invoices found"
+        )
+
+    return invoices
+
+
+class InvoiceApprovalRequest(BaseModel):
+
+    invoice_id: int
+
+    vendor_name: str
+
+    invoice_amount: float
+
+    invoice_status: str
+
+    thread_id: str
+
+
+class ApprovalDecisionRequest(BaseModel):
+
+    decision: str
+    
+
+@app.post("/oracle/hitl/start")
+def start_hitl_approval(request: InvoiceApprovalRequest):
+    try:
+        result = start_invoice_approval(
+            invoice_id=request.invoice_id,
+            vendor_name=request.vendor_name,
+            invoice_amount=request.invoice_amount,
+            invoice_status=request.invoice_status,
+            thread_id=request.thread_id
+        )
+
+        pending_interrupts = [
+            item.value
+            for task in result.get("__interrupt__", [])
+            for item in [task]
+        ]
+
+        return {
+            "message": "Approval workflow started",
+            "thread_id": request.thread_id,
+            "pending_approval": pending_interrupts
+        }
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+        
+        
+@app.post("/oracle/hitl/{thread_id}/decision")
+def submit_hitl_decision(
+    thread_id: str,
+    request: ApprovalDecisionRequest
+):
+    try:
+        result = submit_approval_decision(
+            thread_id=thread_id,
+            decision=request.decision
+        )
+        return {
+            "message": "Approval workflow completed",
+            "thread_id": thread_id,
+            "final_status": result.get("final_status"),
+            "approval_decision": result.get("approval_decision")
+        }
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+        
+@app.get("/oracle/hitl/{thread_id}/status")
+def check_hitl_status(thread_id: str):
+    try:
+        return get_approval_state(thread_id)
+    except Exception as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+        
+#Parallel     
+@app.get("/oracle/vendors/{vendor_id}/finance-overview")
+def vendor_finance_overview(vendor_id: int):
+    result = get_vendor_finance_overview(vendor_id)
+    return {
+        "vendor_id": vendor_id,
+        "vendor_details": result["vendor_details"],
+        "vendor_invoices": result["vendor_invoices"],
+        "outstanding_amount": result["outstanding_amount"],
+        "execution_results": result["execution_results"],
+        "final_response": result["final_response"]
+    }
+    
+
+from app.services.oracle_dynamic_parallel_agent import (
+    process_vendor_invoices_parallel
+)
+@app.get("/oracle/vendors/{vendor_id}/parallel-invoice-validation")
+def parallel_invoice_validation(vendor_id: int):
+
+    result = process_vendor_invoices_parallel(vendor_id)
+
+    return result
