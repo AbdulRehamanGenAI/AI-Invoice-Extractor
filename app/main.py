@@ -1,8 +1,15 @@
-from app.services.oracle_finance_agent import ask_oracle_finance_agent
+from app.services.oracle_finance_agent import (
+    ask_oracle_finance_agent,stream_oracle_finance_agent,
+    stream_oracle_finance_agent_sse)
 from app.services.oracle_langchain_tools import get_vendor_invoices
 from fastapi import FastAPI, Depends, HTTPException, APIRouter
 from sqlalchemy.orm import Session
 import logging
+from app.core.logger import logger
+import time
+import uuid
+from fastapi import Depends
+from app.core.security import verify_api_key
 from app.schemas.invoice import InvoiceCreate, InvoiceResponse
 from app.db.session import Base, engine, get_db
 from app.models.vendor import Vendor
@@ -14,7 +21,7 @@ from app.schemas.vendor import VendorCreate, VendorResponse
 from app.models.invoice_embedding import InvoiceEmbedding
 from app.services.docx_extractor import extract_text_from_docx
 from app.services.ai_invoice_extractor import extract_invoice_fields
-from fastapi import UploadFile, File
+from fastapi import UploadFile, File,Request
 from app.services.invoice_extractor import extract_pages_from_pdf, extract_text_from_pdf
 from app.services.docx_extractor import extract_text_from_docx
 from app.services.semantic_search import search_invoice_embeddings
@@ -39,6 +46,17 @@ from app.services.hitl_invoice_approval import (
 )
 from app.services.oracle_parallel_finance_agent import (
     get_vendor_finance_overview
+)
+from app.services.oracle_finance_subgraphs import (
+    validate_invoice_with_subgraphs,stream_invoice_validation,
+    stream_invoice_validation_values
+)
+from fastapi.responses import JSONResponse
+logger = logging.getLogger("AI-Invoice-Extractor")
+from fastapi.responses import StreamingResponse
+
+from app.services.oracle_custom_streaming import (
+    stream_vendor_finance_summary
 )
 app = FastAPI(
 title="AI Invoice Extractor",
@@ -66,6 +84,71 @@ def health_check():
     "status": "healthy"
     }
 
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+
+    request_id = str(uuid.uuid4())
+    start_time = time.time()
+
+    try:
+        response = await call_next(request)
+
+        duration = round(time.time() - start_time, 3)
+
+        logger.info(
+            "Request completed | ID=%s | Method=%s | Path=%s | Status=%s | Duration=%s sec",
+            request_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration
+        )
+
+        response.headers["X-Request-ID"] = request_id
+
+        return response
+
+    except Exception:
+        logger.exception(
+            "Request failed | ID=%s | Path=%s",
+            request_id,
+            request.url.path
+        )
+        raise
+
+@app.exception_handler(Exception)
+async def global_exception_handler(
+    request: Request,
+    exc: Exception
+):
+    logger.exception(
+        "Unhandled application error | Method=%s | Path=%s",
+        request.method,
+        request.url.path
+    )
+
+    return JSONResponse(
+        status_code=500,
+        content={
+            "success": False,
+            "message": "An internal server error occurred."
+        }
+    )
+from app.db.oracle_connection import close_oracle_pool
+@app.on_event("shutdown")
+def shutdown_event():
+    close_oracle_pool()
+    
+@app.get(
+    "/oracle/invoices",
+    dependencies=[Depends(verify_api_key)]
+)
+def get_invoices():
+    return get_all_invoices()
+    
+#@app.get("/test-error")
+#def test_error():
+ #   raise ValueError("This is a test internal error")
 # Create a new vendor
 
 @app.post("/vendors", response_model=VendorResponse, status_code=201)
@@ -808,3 +891,110 @@ def parallel_invoice_validation(vendor_id: int):
     result = process_vendor_invoices_parallel(vendor_id)
 
     return result
+
+@app.get("/oracle/invoices/{invoice_id}/subgraph-validation")
+def invoice_subgraph_validation(invoice_id: int):
+
+    invoice = get_invoice_by_id(invoice_id)
+
+    if not invoice:
+        raise HTTPException(
+            status_code=404,
+            detail="Invoice not found"
+        )
+
+    result = validate_invoice_with_subgraphs(
+        invoice_id=invoice_id,
+        vendor_id=invoice["vendor_id"]
+    )
+
+    return result
+
+@app.get("/oracle/invoices/{invoice_id}/stream")
+def stream_invoice_api(invoice_id: int):
+
+    invoice = get_invoice_by_id(invoice_id)
+
+    if not invoice:
+        raise HTTPException(
+            status_code=404,
+            detail="Invoice not found"
+        )
+
+    vendor_id = invoice["vendor_id"]
+
+    stream_invoice_validation(
+        invoice_id=invoice_id,
+        vendor_id=vendor_id
+    )
+
+    return {
+        "message": "Streaming execution completed",
+        "invoice_id": invoice_id
+    }
+    
+    
+@app.get("/oracle/invoices/{invoice_id}/stream-values")
+def stream_invoice_values_api(invoice_id: int):
+
+    invoice = get_invoice_by_id(invoice_id)
+
+    if not invoice:
+        raise HTTPException(
+            status_code=404,
+            detail="Invoice not found"
+        )
+
+    vendor_id = invoice["vendor_id"]
+
+    stream_invoice_validation_values(
+        invoice_id=invoice_id,
+        vendor_id=vendor_id
+    )
+
+    return {
+        "message": "Values streaming completed",
+        "invoice_id": invoice_id
+    }
+    
+@app.post("/oracle/ask/stream")
+def oracle_agent_stream(request: OracleAgentRequest):
+
+    stream_oracle_finance_agent(
+        question=request.question,
+        thread_id=request.thread_id
+    )
+
+    return {
+        "message": "Streaming completed",
+        "thread_id": request.thread_id
+    }
+    
+@app.get("/oracle/vendors/{vendor_id}/finance-summary/stream")
+def stream_vendor_finance_api(vendor_id: int):
+
+    return StreamingResponse(
+        stream_vendor_finance_summary(vendor_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"
+        }
+    )
+    
+@app.post("/oracle/ask/stream-sse")
+def stream_oracle_agent_api(request: OracleAgentRequest):
+
+    return StreamingResponse(
+        stream_oracle_finance_agent_sse(
+            question=request.question,
+            thread_id=request.thread_id
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"
+        }
+    )
