@@ -17,7 +17,7 @@ from typing import Annotated
 import operator
 from psycopg_pool import ConnectionPool
 import json
-
+from app.services.oracle_mcp_client import get_oracle_mcp_tools
 # --------------------------------------------------
 # 1. Custom Oracle Finance State
 # --------------------------------------------------
@@ -79,17 +79,17 @@ from app.services.oracle_langchain_tools import (
 # 5. Register Tools
 # --------------------------------------------------
 
-tools = [
-    get_invoice,
-    get_unpaid_invoices,
-    get_vendor_details,
-    get_invoice_payment_details,
-    get_vendor_invoices,
-    get_vendor_outstanding
-]
+# Load Oracle Finance tools through MCP
+tools = get_oracle_mcp_tools()
 
-
+# Bind MCP tools to Gemini
 model_with_tools = model.bind_tools(tools)
+
+# LangGraph tool execution node
+tool_node = ToolNode(
+    tools,
+    handle_tool_errors=False
+)
 
 
 # --------------------------------------------------
