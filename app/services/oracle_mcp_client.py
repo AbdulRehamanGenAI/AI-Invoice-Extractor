@@ -1,20 +1,17 @@
-import sys
-import json
+import asyncio
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 from langchain_core.tools import tool
 
 
+MCP_SERVER_URL = "http://127.0.0.1:8001/mcp"
+
+
 async def call_mcp_tool(tool_name: str, arguments: dict):
 
-    server_params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "app.mcp_server.server"]
-    )
-
-    async with stdio_client(server_params) as (read, write):
+    async with streamable_http_client(MCP_SERVER_URL) as (read, write):
 
         async with ClientSession(read, write) as session:
 
@@ -35,11 +32,6 @@ async def call_mcp_tool(tool_name: str, arguments: dict):
                 for content in result.content
                 if hasattr(content, "text")
             )
-
-
-import asyncio
-
-from langchain_core.tools import tool
 
 
 @tool
